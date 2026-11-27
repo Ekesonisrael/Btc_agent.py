@@ -20,7 +20,6 @@ SANDBOX = os.getenv("OKX_SANDBOX", "true").lower() == "true"
 
 SYMBOLS = ["SOL/USDT:USDT"]
 LEVERAGE = 3
-RISK_PERCENTAGE = 0.015      # 1.5% risk per trade
 JOURNAL_FILE = "trade_journal.json"
 
 last_telegram_time = 0
@@ -165,7 +164,7 @@ def run_sol_strategy(exchange, journal):
 
         execute_trade(exchange, journal, symbol, side, entry, sl, tp, atr)
     else:
-        # ✅ NEW DEBUG TELEGRAM (1 hour cooldown)
+        # ✅ DEBUG TELEGRAM (1 hour cooldown)
         if time.time() - last_telegram_time > 3600:
             debug_msg = (
                 f"🔍 *SOL 4H TREND ANALYSIS (HOLD)*\n\n"
@@ -187,19 +186,24 @@ def run_sol_strategy(exchange, journal):
 # ==========================================
 def execute_trade(exchange, journal, symbol, side, entry, sl, tp, atr):
     try:
+        # ✅ Set Isolated Margin at 3x Leverage
         exchange.set_leverage(LEVERAGE, symbol, {'mgnMode': 'isolated'})
         
-        balance = exchange.fetch_balance()['USDT']['free']
-        risk_amount = balance * RISK_PERCENTAGE
+        # ✅ FIXED MARGIN: $1 Margin * 3x Leverage = $3 Notional Value
+        margin_usd = 1.0
+        notional_value = margin_usd * LEVERAGE 
         
-        price_risk = abs(entry - sl)
         market = exchange.market(symbol)
         contract_size = float(market['contractSize'])
         
-        raw_contracts = (risk_amount / price_risk) / contract_size
-        max_position_value = (balance * LEVERAGE) * 0.90
-        max_contracts_margin = max_position_value / entry / contract_size
-        amount = float(exchange.amount_to_precision(symbol, min(raw_contracts, max_contracts_margin)))
+        # Amount of contracts = (Notional Value / Price) / Contract Size
+        raw_contracts = (notional_value / entry) / contract_size
+        amount = float(exchange.amount_to_precision(symbol, raw_contracts))
+        
+        # ✅ Ensure we don't go below the exchange minimum
+        min_amount = market['limits']['amount']['min']
+        if amount < min_amount:
+            amount = float(min_amount)
 
         if amount <= 0: return
 
@@ -207,6 +211,9 @@ def execute_trade(exchange, journal, symbol, side, entry, sl, tp, atr):
         if sl > 0:
             params['stopLoss'] = {'triggerPrice': float(exchange.price_to_precision(symbol, sl))}
 
+        print(f"Placing MARKET Order: {side.upper()} {amount} contracts (Notional: ${notional_value:.2f})")
+        
+        # ✅ THIS IS A MARKET ORDER
         order = exchange.create_order(symbol, 'market', side, amount, params=params)
         
         trade_data = {
@@ -218,7 +225,7 @@ def execute_trade(exchange, journal, symbol, side, entry, sl, tp, atr):
         journal.append(trade_data)
         save_json(JOURNAL_FILE, journal)
         
-        send_telegram(f"✅ *SOL 4H TREND EXECUTED*\nAsset: {symbol}\nSide: {side.upper()}\nEntry: {entry:.4f}\nInitial SL: {sl:.4f}")
+        send_telegram(f"✅ *SOL 4H TREND EXECUTED*\nAsset: {symbol}\nSide: {side.upper()}\nEntry: {entry:.4f}\nInitial SL: {sl:.4f}\nSize: {amount} contracts")
         
     except Exception as e:
         print(f"Order Failed: {e}")
