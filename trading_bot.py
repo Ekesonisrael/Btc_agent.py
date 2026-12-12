@@ -20,6 +20,7 @@ SANDBOX = os.getenv("OKX_SANDBOX", "false").lower() == "true"  # default is now 
 
 SYMBOLS = ["SOL/USDT:USDT"]
 LEVERAGE = 3
+MARGIN_USD = 1.5                 # margin per trade (isolated). Notional = MARGIN_USD x LEVERAGE
 JOURNAL_FILE = "trade_journal.json"
 STATE_FILE = "bot_state.json"
 
@@ -370,8 +371,8 @@ def execute_trade(exchange, journal, symbol, side, entry, sl, tp, atr, signal_ts
         # ✅ Set Isolated Margin at 3x Leverage
         exchange.set_leverage(LEVERAGE, symbol, {'mgnMode': 'isolated'})
         
-        # ✅ FIXED MARGIN: $1 Margin * 3x Leverage = $3 Notional Value
-        margin_usd = 1.0
+        # ✅ FIXED MARGIN: MARGIN_USD x LEVERAGE = Notional Value (set MARGIN_USD at the top)
+        margin_usd = MARGIN_USD
         notional_value = margin_usd * LEVERAGE 
         
         market = exchange.market(symbol)
@@ -380,23 +381,6 @@ def execute_trade(exchange, journal, symbol, side, entry, sl, tp, atr, signal_ts
         # Amount of contracts = (Notional Value / Price) / Contract Size
         raw_contracts = (notional_value / entry) / contract_size
         amount = float(exchange.amount_to_precision(symbol, raw_contracts))
-        
-        # ✅ Ensure we don't go below the exchange minimum
-        min_amount = market['limits']['amount']['min']
-        if amount < min_amount:
-            needed = float(min_amount) * contract_size * entry / LEVERAGE
-            if not ALLOW_MIN_SIZE_OVERRIDE:
-                send_telegram(f"⏭ {symbol} {side.upper()} signal SKIPPED: exchange minimum needs ~{needed:.2f} USDT margin, your cap is {margin_usd:.2f}.", markdown=False)
-                return
-            # FIX: this used to be silent. Real margin is NOT $1 when this triggers.
-            send_telegram(f"⚠️ Min-size override: trading {min_amount} contracts, real margin ~{needed:.2f} USDT (not {margin_usd:.2f}).", markdown=False)
-            amount = float(min_amount)
-
-        if amount <= 0: return
-
-        params = {'tdMode': 'isolated'}
-
-        print(f"Placing MARKET Order: {side.upper()} {amount} contracts (Notional: ${notional_value:.2f})")
         
         # ✅ Ensure we don't go below the exchange minimum
         min_amount = market['limits']['amount']['min']
