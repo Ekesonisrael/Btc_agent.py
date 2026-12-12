@@ -31,6 +31,7 @@ MIN_BARS = 500                  # refuse to trade on less history than this
 ALLOW_MIN_SIZE_OVERRIDE = True  # True = keep your old behaviour (trade the exchange minimum even if it
                                 # needs more than $1 margin). False = skip such trades and alert instead.
 TRAIL_MIN_STEP_ATR = 0.1        # only move the exchange stop if it improves by >= this many ATR
+SHOW_FUNNEL = True              # append a 30-day "which filter blocked what" breakdown to the HOLD message
 TELEGRAM_EVERY_RUN = True       # True = a Telegram update on EVERY run (HOLD analysis, or open-trade status).
                                 # False = HOLD analysis only once per 4H candle (needs bot_state.json saved).
 
@@ -161,6 +162,34 @@ def move_stop(exchange, journal, trade, new_sl):
 # ==========================================
 # STRATEGY ENGINE: SOL 4H TREND
 # ==========================================
+def funnel_report(df, days=30):
+    """Shows, for the last N days, how many breakouts happened and which filter blocked each one.
+    Uses the SAME rules as the entry check (ADX>20, volume>1.5x, EMA200 side, 20-bar close breakout)."""
+    w = df.iloc[-days * 6:].dropna(subset=['don_high', 'don_low', 'vol_ma', 'adx', 'ema200'])
+    if w.empty:
+        return ""
+    up = w['close'] > w['don_high']
+    dn = w['close'] < w['don_low']
+    brk = up | dn
+    vol = w['volume'] > w['vol_ma'] * 1.5
+    adx = w['adx'] > 20
+    ema = (up & (w['close'] > w['ema200'])) | (dn & (w['close'] < w['ema200']))
+    lines = [f"📊 LAST {days} DAYS ({len(w)} candles)",
+             f"Breakouts (close beyond 20-bar high/low): {int(brk.sum())}",
+             f"  + volume >1.5x: {int((brk & vol).sum())}",
+             f"  + ADX >20: {int((brk & vol & adx).sum())}",
+             f"  + right side of EMA200: {int((brk & vol & adx & ema).sum())}  = would-be signals",
+             f"Breakouts blocked by volume: {int((brk & ~vol).sum())} | ADX: {int((brk & ~adx).sum())} | EMA: {int((brk & ~ema).sum())}"]
+    recent = w[brk].tail(6)
+    if len(recent):
+        lines.append("Latest breakouts (UTC):")
+        for i, r in recent.iterrows():
+            t = pd.to_datetime(int(r['time']), unit='ms', utc=True).strftime('%b %d %H:%M')
+            arrow = "UP" if up[i] else "DOWN"
+            ratio = r['volume'] / r['vol_ma'] if r['vol_ma'] else 0
+            lines.append(f"{t} {arrow} vol {ratio:.1f}x {'ok' if vol[i] else 'FAIL'} | ADX {r['adx']:.0f} {'ok' if adx[i] else 'FAIL'} | EMA {'ok' if ema[i] else 'FAIL'}")
+    return "\n".join(lines)
+
 def send_open_trade_status(exchange, symbol, trade):
     """Telegram status for a trade that is still open (so open trades are not silent)."""
     try:
@@ -324,6 +353,9 @@ def run_sol_strategy(exchange, journal):
                 f"Broken Low? {last['close'] < last['don_low']}\n"
                 f"Result: {result_note}"
             )
+            if SHOW_FUNNEL:
+                try: debug_msg += "\n\n" + funnel_report(df)
+                except Exception as e: print(f"funnel_report failed: {e}", flush=True)
             send_telegram(debug_msg)
             print(debug_msg)
             if not TELEGRAM_EVERY_RUN:
@@ -348,6 +380,23 @@ def execute_trade(exchange, journal, symbol, side, entry, sl, tp, atr, signal_ts
         # Amount of contracts = (Notional Value / Price) / Contract Size
         raw_contracts = (notional_value / entry) / contract_size
         amount = float(exchange.amount_to_precision(symbol, raw_contracts))
+        
+        # ✅ Ensure we don't go below the exchange minimum
+        min_amount = market['limits']['amount']['min']
+        if amount < min_amount:
+            needed = float(min_amount) * contract_size * entry / LEVERAGE
+            if not ALLOW_MIN_SIZE_OVERRIDE:
+                send_telegram(f"⏭ {symbol} {side.upper()} signal SKIPPED: exchange minimum needs ~{needed:.2f} USDT margin, your cap is {margin_usd:.2f}.", markdown=False)
+                return
+            # FIX: this used to be silent. Real margin is NOT $1 when this triggers.
+            send_telegram(f"⚠️ Min-size override: trading {min_amount} contracts, real margin ~{needed:.2f} USDT (not {margin_usd:.2f}).", markdown=False)
+            amount = float(min_amount)
+
+        if amount <= 0: return
+
+        params = {'tdMode': 'isolated'}
+
+        print(f"Placing MARKET Order: {side.upper()} {amount} contracts (Notional: ${notional_value:.2f})")
         
         # ✅ Ensure we don't go below the exchange minimum
         min_amount = market['limits']['amount']['min']
