@@ -30,10 +30,12 @@
         "sl": 58.28,
         "tp": 0,
         "amount": 0.08,
-        "status": "OPEN",
+        "status": "CLOSED",
         "atr": 1.232104464927196,
         "sl_order_id": "4187272317625774081",
         "signal_ts": 1797278400000,
-        "time": "2026-12-15T00:00:39.585013+00:00"
+        "time": "2026-12-15T00:00:39.585013+00:00",
+        "close_reason": "Closed on exchange (stop hit or manual)",
+        "closed_at": "2026-12-15T15:45:40.825958+00:00"
     }
 ]
